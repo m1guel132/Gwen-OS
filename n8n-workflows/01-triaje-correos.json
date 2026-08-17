@@ -1,0 +1,148 @@
+{
+  "name": "📧 Triaje de Correos Gmail → Ollama → Obsidian",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "trigger-gmail",
+      "name": "Cada 5 minutos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "q": "is:unread",
+          "labelIds": ["INBOX"]
+        },
+        "options": {}
+      },
+      "id": "gmail-read",
+      "name": "Leer Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [220, 0],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_ME",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isNotEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "id": "filter-valid",
+      "name": "Filtrar Válidos",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama3.1:8b\",\n  \"prompt\": \"Clasifica el siguiente correo electrónico en UNA de estas categorías: URGENTE, TRABAJO, PERSONAL, NEWSLETTER, SPAM.\\n\\nDe: {{ $json.from }}\\nAsunto: {{ $json.subject }}\\nContenido: {{ $json.snippet }}\\n\\nResponde SOLO con la categoría y un resumen de 1 línea en formato:\\nCATEGORÍA: resumen\",\n  \"stream\": false\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "ollama-classify",
+      "name": "Clasificar con Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"id\": \"{{ $('Leer Gmail').item.json.id }}\",\n  \"from\": \"{{ $('Leer Gmail').item.json.from }}\",\n  \"subject\": \"{{ $('Leer Gmail').item.json.subject }}\",\n  \"classification\": \"{{ $json.response }}\",\n  \"date\": \"{{ $now.format('yyyy-MM-dd HH:mm') }}\",\n  \"filename\": \"email-{{ $('Leer Gmail').item.json.id }}.md\"\n}",
+        "options": {}
+      },
+      "id": "set-data",
+      "name": "Preparar Datos",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "operation": "appendToFile",
+        "fileName": "/home/node/workflows/inbox-log.md",
+        "options": {},
+        "text": "=## {{ $json.date }} — {{ $json.subject }}\n- **De:** {{ $json.from }}\n- **Clasificación:** {{ $json.classification }}\n- **ID:** {{ $json.id }}\n---\n"
+      },
+      "id": "write-log",
+      "name": "Escribir Log",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [1100, 0]
+    }
+  ],
+  "connections": {
+    "Cada 5 minutos": {
+      "main": [
+        [{ "node": "Leer Gmail", "type": "main", "index": 0 }]
+      ]
+    },
+    "Leer Gmail": {
+      "main": [
+        [{ "node": "Filtrar Válidos", "type": "main", "index": 0 }]
+      ]
+    },
+    "Filtrar Válidos": {
+      "main": [
+        [{ "node": "Clasificar con Ollama", "type": "main", "index": 0 }]
+      ]
+    },
+    "Clasificar con Ollama": {
+      "main": [
+        [{ "node": "Preparar Datos", "type": "main", "index": 0 }]
+      ]
+    },
+    "Preparar Datos": {
+      "main": [
+        [{ "node": "Escribir Log", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "PKM", "createdAt": "2026-08-15T00:00:00.000Z", "updatedAt": "2026-08-15T00:00:00.000Z" }
+  ]
+}

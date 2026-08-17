@@ -1,0 +1,110 @@
+{
+  "name": "📌 Todoist → Ollama (Llama 3.1) → Notion PKM",
+  "nodes": [
+    {
+      "parameters": {
+        "event": "taskCreated",
+        "options": {}
+      },
+      "id": "todoist-trigger",
+      "name": "Todoist Task Added",
+      "type": "n8n-nodes-base.todoistTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "credentials": {
+        "todoistApi": {
+          "id": "CONFIGURE_ME",
+          "name": "Todoist API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama3.1:8b\",\n  \"prompt\": \"Analiza la siguiente tarea: '{{ $json.content }}'. Clasifícala lógicamente y estima un tiempo de ejecución. Responde ÚNICAMENTE con un objeto JSON válido que contenga las claves 'categoria', 'prioridad' y 'tiempo_estimado_minutos'. No incluyas texto conversacional.\",\n  \"stream\": false,\n  \"format\": \"json\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "ollama-infer",
+      "name": "HTTP Request - Ollama Llama3.1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parsea el string JSON producido por Ollama en un objeto manipulable\nconst rawResponse = $input.first().json.response;\nconst parsed = JSON.parse(rawResponse);\n\nreturn {\n  json: {\n    tarea_original: $('Todoist Task Added').item.json.content,\n    todoist_id: $('Todoist Task Added').item.json.id,\n    categoria: parsed.categoria,\n    prioridad: parsed.prioridad,\n    tiempo_estimado_minutos: parsed.tiempo_estimado_minutos,\n    fecha_procesado: new Date().toISOString()\n  }\n};"
+      },
+      "id": "parse-json",
+      "name": "Parsear Respuesta JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 0]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "CONFIGURE_NOTION_DB_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Title|title",
+              "title": "={{ $json.tarea_original }}"
+            },
+            {
+              "key": "Categoría|select",
+              "selectValue": "={{ $json.categoria }}"
+            },
+            {
+              "key": "Prioridad|select",
+              "selectValue": "={{ $json.prioridad }}"
+            },
+            {
+              "key": "Tiempo Estimado|number",
+              "numberValue": "={{ $json.tiempo_estimado_minutos }}"
+            }
+          ]
+        }
+      },
+      "id": "notion-create",
+      "name": "Crear Página en Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [720, 0],
+      "credentials": {
+        "notionApi": {
+          "id": "CONFIGURE_ME",
+          "name": "Notion Integration"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Todoist Task Added": {
+      "main": [
+        [{ "node": "HTTP Request - Ollama Llama3.1", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP Request - Ollama Llama3.1": {
+      "main": [
+        [{ "node": "Parsear Respuesta JSON", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parsear Respuesta JSON": {
+      "main": [
+        [{ "node": "Crear Página en Notion", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "PKM", "createdAt": "2026-08-16T00:00:00.000Z", "updatedAt": "2026-08-16T00:00:00.000Z" }
+  ]
+}

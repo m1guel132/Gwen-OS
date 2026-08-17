@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+ENV/
+
+# Gwen OS Temp & Audio Files
+temp_capture.wav
+*.wav
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# Vault raw clones
+raw/public-apis/

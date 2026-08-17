@@ -1,0 +1,177 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{utf8}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\geometry{top=2.5cm,bottom=2.5cm,left=2.5cm,right=2.5cm}
+\usepackage{hyperref}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,      
+    urlcolor=cyan,
+    pdftitle={Documentación Técnica: Sistema PKM Hexagonal & Control Plane},
+    pdfauthor={Antigravity AI}
+}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.95,0.95,0.92}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},   
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{magenta},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,         
+    breaklines=true,                 
+    captionpos=b,                    
+    keepspaces=true,                 
+    numbers=left,                    
+    numbersep=5pt,                  
+    showspaces=false,                
+    showstringspaces=false,
+    showtabs=false,                  
+    tabsize=2
+}
+\lstset{style=mystyle}
+
+\title{\textbf{\Huge Documentación Técnica Final}\\[0.5em]
+\Large Sistema PKM: Arquitectura Hexagonal, Pipeline EDA y Control Plane\\[0.3em]
+\large \textit{n8n + Ollama (Llama 3.1) + FastAPI + Streamlit + Notion + Obsidian}}
+\author{\textbf{Antigravity AI} \& \textbf{Ingeniería de Sistemas}}
+\date{16 de Agosto de 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Resumen Ejecutivo}
+El presente documento consolida la arquitectura completa, el proceso de refactorización y la implementación del sistema de \textbf{Personal Knowledge Management (PKM)} evolutivo. 
+
+El proyecto transitó desde scripts monolíticos y flujos aislados hacia una \textbf{Arquitectura Hexagonal (Ports and Adapters)} con una \textbf{Arquitectura Orientada a Eventos (EDA)}, integrando observabilidad en tiempo real y una interfaz gráfica de control (\textit{Control Plane}).
+
+\subsection{Hitos Logrados}
+\begin{enumerate}
+    \item \textbf{Estabilización de Infraestructura Local:} Resolución del problema de bindings nativos de C++ para SQLite3 en Node.js v26, permitiendo la ejecución nativa de \textbf{n8n} sin dependencia de Docker/WSL.
+    \item \textbf{Inferencia Determinista:} Configuración de \textbf{Ollama} con el modelo \texttt{llama3.1:8b} aplicando restricciones de decodificación estructurada (\texttt{"format": "json"} y \texttt{"stream": false}).
+    \item \textbf{Pipeline EDA Dual:} Automatización del flujo de ingesta desde Todoist hacia Notion DB y sincronización con archivos Markdown en la bóveda de Obsidian (\texttt{JARVIS\_OS}).
+    \item \textbf{Refactorización a Arquitectura Hexagonal:} Separación de responsabilidades en tres capas puras (\textit{Domain}, \textit{Ports}, \textit{Adapters}).
+    \item \textbf{API Gateway y Control Plane:} Microservicio asíncrono en \textbf{FastAPI} y Dashboard reactivo en \textbf{Streamlit} para monitoreo de latencia y telemetría de servicios.
+\end{enumerate}
+
+\section{Matriz de Estado de Infraestructura y Servicios}
+
+La Tabla \ref{tab:infra} presenta el estado operativo y los endpoints activos del ecosistema.
+
+\begin{table}[h!]
+\centering
+\begin{tabular}{@{}lllll@{}}
+\toprule
+\textbf{Componente} & \textbf{Tecnología} & \textbf{Puerto / Endpoint} & \textbf{Rol Arquitectónico} & \textbf{Estado} \\ \midrule
+Control Plane GUI & Streamlit & \texttt{http://localhost:8501} & Dashboard de Observabilidad & \textbf{[OK] Activo} \\
+API Gateway & FastAPI & \texttt{http://localhost:8000} & Driving Adapter (REST API) & \textbf{[OK] Activo} \\
+n8n Orchestrator & Node.js (npm) & \texttt{http://localhost:5678} & Orquestador EDA & \textbf{[OK] Activo} \\
+Ollama Engine & C++ / Native & \texttt{http://localhost:11434} & Inferencia LLM Local & \textbf{[OK] Activo} \\
+Modelo LLM & Llama 3.1 8B & Local (Ollama) & Inferencia JSON determinista & \textbf{[OK] Listo} \\
+Obsidian Vault & Filesystem & \texttt{C:\textbackslash Users\textbackslash...\textbackslash JARVIS\_OS} & Bóveda RAG (.md) & \textbf{[OK] Preparado} \\
+Notion API & REST API & \texttt{api.notion.com} & Base de datos relacional & \textbf{[Configurable]} \\ \bottomrule
+\end{tabular}
+\caption{Servicios activos en la plataforma PKM.}
+\label{tab:infra}
+\end{table}
+
+\section{Arquitectura Hexagonal (Ports and Adapters)}
+
+La refactorización aisló la lógica de negocio de los marcos de trabajo y clientes HTTP.
+
+\subsection{Estructura del Proyecto}
+\begin{lstlisting}
+src/
+|-- domain/                               <-- CORE DOMAIN (PURE LOGIC)
+|   |-- models/
+|   |   |-- note.py                       <-- Entidad Note (Immutable Dataclass)
+|   |   `-- task.py                       <-- Entidad Task
+|   |-- ports/
+|   |   |-- note_repository.py            <-- Interface INoteRepository (Driven Port)
+|   |   |-- llm_service.py                <-- Interface ILLMService (Driven Port)
+|   |   `-- health_checker.py             <-- Interface IHealthCheckPort
+|   `-- use_cases/
+|       |-- sync_notion_to_obsidian.py    <-- ETL Use Case (Constructor Injection)
+|       `-- system_health_check.py        <-- Telemetria (Strategy Pattern)
+|-- infrastructure/                       <-- ADAPTERS (INFRAESTRUCTURA)
+|   |-- adapters/
+|   |   |-- notion_api_adapter.py         <-- Adapter Async Notion API (httpx)
+|   |   |-- obsidian_fs_adapter.py        <-- Adapter Async Filesystem (aiofiles)
+|   |   |-- ollama_local_adapter.py       <-- Adapter Async Ollama JSON Mode
+|   |   `-- n8n_health_adapter.py         <-- Adapter Health Check n8n
+|   `-- config/
+|       `-- settings.py                   <-- pydantic-settings (PKM_)
+`-- entrypoints/                          <-- DRIVING ADAPTERS (ENTRADA)
+    |-- api/                              <-- FastAPI Application & Routes
+    |   |-- main.py                       <-- Composition Root (Dependency Injection)
+    |   `-- routes/ (health.py, sync.py)
+    `-- gui/
+        `-- app.py                        <-- Streamlit Dashboard
+\end{lstlisting}
+
+\subsection{Principios de Diseño Aplicados}
+\begin{itemize}
+    \item \textbf{Inversión de Dependencias (DIP):} Los casos de uso consumen exclusivamente abstracciones (\textit{Ports}), nunca implementaciones concretas.
+    \item \textbf{Segregación de Interfaces (ISP):} \texttt{INoteRepository} e \texttt{ILLMService} están desacoplados de funciones de presentación o telemetría.
+    \item \textbf{Inmutabilidad y Copia en Escritura:} La entidad \texttt{Note} utiliza \texttt{@dataclass(frozen=True)} para prevenir mutaciones colaterales durante el pipeline.
+\end{itemize}
+
+\section{Telemetría y API Gateway}
+
+El API Gateway en FastAPI (\texttt{src/entrypoints/api/main.py}) actúa como el punto de composición donde se instancian los adaptadores y se inyectan en los casos de uso.
+
+\subsection{Endpoints de Telemetría}
+\begin{itemize}
+    \item \texttt{GET /health/}: Retorna el estado global consolidado y la latencia promedio de todos los servicios.
+    \item \texttt{GET /health/ollama}: Verifica la disponibilidad y modelos cargados en Ollama.
+    \item \texttt{GET /health/notion}: Evalúa la conectividad con la API de Notion.
+    \item \texttt{GET /health/n8n}: Verifica el puerto de n8n.
+    \item \texttt{POST /api/v1/sync}: Ejecuta manualmente el pipeline ETL de sincronización.
+\end{itemize}
+
+\section{Manual de Operación e Instrucciones}
+
+\subsection{1. Ejecución del Control Plane}
+Para iniciar simultáneamente el API Gateway (FastAPI) y el Dashboard (Streamlit), ejecuta en PowerShell:
+
+\begin{lstlisting}[language=bash]
+# Ejecutar orquestador del Control Plane
+python run_control_plane.py
+\end{lstlisting}
+
+\subsection{2. Acceso a las Interfaces}
+\begin{itemize}
+    \item \textbf{Dashboard Visual (Streamlit):} \url{http://localhost:8501}
+    \item \textbf{Documentación Interactiva Swagger (FastAPI):} \url{http://localhost:8000/docs}
+    \item \textbf{Lienzo de Automatizaciones (n8n):} \url{http://localhost:5678}
+\end{itemize}
+
+\subsection{3. Carga de Workflows}
+Los flujos preconfigurados se encuentran en la carpeta \texttt{n8n-workflows/}:
+\begin{itemize}
+    \item \texttt{05-dual-persistence-pkm.json}: Todoist $\to$ Ollama $\to$ Notion DB + Obsidian Vault.
+    \item \texttt{06-auto-clasificador-inbox.json}: Barrido automático del INBOX cada 2h con Ollama.
+\end{itemize}
+
+\vspace{1cm}
+\begin{tcolorbox}[colback=blue!5!white,colframe=blue!75!black,title=\textbf{Conclusión de Ingeniería}]
+La arquitectura resultante cumple con los estándares empresariales de desacoplamiento, testabilidad y observabilidad. El núcleo del sistema es 100\% independiente del marco de trabajo web y de los proveedores de nube, garantizando la soberanía de los datos y cero costo en ejecuciones recurrentes.
+\end{tcolorbox}
+
+\end{document}

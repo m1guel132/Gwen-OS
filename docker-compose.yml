@@ -1,0 +1,28 @@
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: n8n-pkm
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      # Autenticación
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=admin
+      - N8N_BASIC_AUTH_PASSWORD=pkm2026
+      # Zona horaria
+      - GENERIC_TIMEZONE=America/Mexico_City
+      - TZ=America/Mexico_City
+      - N8N_DEFAULT_LOCALE=es
+      # Configuración de comunidad (nodos extra)
+      - N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n-workflows:/home/node/workflows
+    extra_hosts:
+      # Permite que n8n acceda a Ollama corriendo en el host Windows
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  n8n_data:
+    driver: local

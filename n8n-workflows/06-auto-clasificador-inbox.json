@@ -1,0 +1,123 @@
+{
+  "name": "🏷️ Auto-Clasificador de INBOX (Notion → Ollama → Notion)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 2
+            }
+          ]
+        }
+      },
+      "id": "node-cron",
+      "name": "Ejecutar cada 2h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "getAll",
+        "databaseId": {
+          "__rl": true,
+          "value": "19932a96-90c1-81ff-8019-000bc0ab57d4",
+          "mode": "id"
+        },
+        "filterType": "manual",
+        "matchType": "any",
+        "filters": {
+          "conditions": [
+            {
+              "key": "Area|select",
+              "condition": "equals",
+              "selectValue": "INBOX"
+            }
+          ]
+        }
+      },
+      "id": "node-notion-search",
+      "name": "Buscar Notas INBOX",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama3.1:8b\",\n  \"prompt\": \"Analiza el siguiente título de una nota académica: '{{ $json.name || $json.title || $json.id }}'. Clasifícala en UNA de las siguientes áreas estrictamente: Matemáticas, HTML y CSS, Ciencias Sociales, Quimica, Fisica, Biología, Análisis de Imagen, Análisis Textual, Técnicas de Lectura, Python, Cyberseguridad, Trend+Tech, Estructura de datos, Algebra lineal. Responde ÚNICAMENTE con un JSON válido con la clave 'Area'. Ejemplo: {\\\"Area\\\": \\\"Quimica\\\"}.\",\n  \"stream\": false,\n  \"format\": \"json\"\n}",
+        "options": {}
+      },
+      "id": "node-ollama",
+      "name": "Inferencia Ollama (Llama 3.1)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "update",
+        "pageId": {
+          "__rl": true,
+          "value": "={{ $node['Buscar Notas INBOX'].json.id }}",
+          "mode": "id"
+        },
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "Area|select",
+              "selectValue": "={{ JSON.parse($json.response).Area }}"
+            }
+          ]
+        }
+      },
+      "id": "node-notion-update",
+      "name": "Actualizar DB Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [660, 0]
+    }
+  ],
+  "connections": {
+    "Ejecutar cada 2h": {
+      "main": [
+        [
+          {
+            "node": "Buscar Notas INBOX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Notas INBOX": {
+      "main": [
+        [
+          {
+            "node": "Inferencia Ollama (Llama 3.1)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inferencia Ollama (Llama 3.1)": {
+      "main": [
+        [
+          {
+            "node": "Actualizar DB Notion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

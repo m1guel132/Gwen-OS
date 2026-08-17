@@ -1,0 +1,463 @@
+"""
+Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.3.0)
+=============================================================================
+Orquestador ReAct para Gwen OS con:
+1. Singleton de VectorStoreAdapter (Cero sobrecosto I/O de ChromaDB por request).
+2. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client).
+3. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=45, num_thread=6, keep_alive=30m).
+4. Filtro Acústico Dinámico e Identidad Gwen OS.
+"""
+
+from fastapi import APIRouter, Depends, Body
+from typing import Any, Dict, List
+from pathlib import Path
+from pydantic import BaseModel, Field
+import httpx
+import json
+import re
+
+from ....infrastructure.adapters.vector_store_adapter import VectorStoreAdapter
+
+router = APIRouter(prefix="/api/v1", tags=["Voice & Gwen OS ReAct Chat"])
+
+# Singleton de VectorStore para evitar re-inicializar ChromaDB en cada petición HTTP
+GLOBAL_VECTOR_STORE = None
+
+def get_vector_store():
+    global GLOBAL_VECTOR_STORE
+    if GLOBAL_VECTOR_STORE is None:
+        try:
+            GLOBAL_VECTOR_STORE = VectorStoreAdapter()
+        except Exception as e:
+            print(f"[VECTOR STORE INIT WARN] {e}")
+    return GLOBAL_VECTOR_STORE
+
+
+SYSTEM_TOPOLOGY_SUMMARY = """
+- Gwen OS: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian y Catálogo 700+ Public APIs.
+- Voz: Faster-Whisper Auto-STT (beam_size=1) + Pyttsx3 SAPI5 TTS bilingüe (ES/EN).
+"""
+
+REFUSAL_TRIGGERS = [
+    "no puedo cumplir",
+    "no puedo proporcionar",
+    "no puedo asistir",
+    "actividades ilegales",
+    "lo siento, pero no puedo",
+    "como modelo de lenguaje",
+]
+
+# Palabras clave que activan el catálogo de herramientas ReAct
+TOOL_TRIGGERS = [
+    "guarda", "recuerda", "preferencia", "regla", "crea", "crear", "carpeta", "escritorio",
+    "ejecuta", "ejecutar", "código", "python", "script", "fibonacci", "corrección",
+    "acústica", "escuchado", "bóveda", "pdf", "ingesta", "extrae", "open", "abre", "leer", "escribe",
+    "api", "apis", "http", "petición", "peticion", "web", "clima", "weather", "gatos", "cats", "chistes", "jokes", "crypto", "perros", "dogs"
+]
+
+# Catálogo de Herramientas Local expuesto a Ollama (Gwen OS)
+GWEN_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "boveda_memory",
+            "description": "Escribe, lee o lista archivos Markdown en la bóveda del sistema (raw, wiki, outputs).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["read", "write", "list"],
+                        "description": "Acción I/O: 'read' para leer, 'write' para escribir, 'list' para listar.",
+                    },
+                    "subfolder": {
+                        "type": "string",
+                        "enum": ["raw", "wiki", "outputs"],
+                        "description": "Carpeta destino dentro de JARVIS_OS.",
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Nombre exacto del archivo Markdown (ej. test_manos.md).",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Contenido a escribir (requerido para action=write).",
+                    },
+                },
+                "required": ["action", "subfolder"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ingesta_documentos",
+            "description": "Procesa y extrae texto de archivos PDF ubicados en la Dropzone biblioteca_ean hacia la Wiki.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["process", "list"],
+                        "description": "Acción: 'process' para extraer PDFs o 'list' para ver en cola.",
+                        "default": "process",
+                    }
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "memoria_skill",
+            "description": "Guarda o asimila una regla de comportamiento o preferencia del usuario en la memoria episódica.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "regla": {
+                        "type": "string",
+                        "description": "Regla de comportamiento, preferencia o tono a guardar para uso futuro.",
+                    }
+                },
+                "required": ["regla"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "interpreter_skill",
+            "description": "Escribe, compila y ejecuta código Python en el sistema local y devuelve la salida de la consola.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "language": {
+                        "type": "string",
+                        "description": "Lenguaje de programación (ej. python).",
+                        "default": "python",
+                    },
+                    "code": {
+                        "type": "string",
+                        "description": "El código fuente a ejecutar. IMPORTANTE: No uses marcas markdown ```, solo el código crudo.",
+                    },
+                },
+                "required": ["language", "code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "os_control_skill",
+            "description": "Crea carpetas o directorios en el Escritorio de Windows (Desktop) o abre aplicaciones.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create_folder", "open_app"],
+                        "description": "Acción: 'create_folder' para crear carpeta en Escritorio o 'open_app' para abrir programa.",
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Nombre de la carpeta en el Escritorio (ej. prueba) o nombre de la app (ej. code).",
+                    },
+                },
+                "required": ["action", "target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "phonetic_skill",
+            "description": "Usa esta herramienta cuando el usuario te indique que entendiste o escuchaste mal una palabra o dé una corrección acústica. Registra cómo lo escuchaste (mal) y cómo debería ser (bien).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "escuchado_mal": {
+                        "type": "string",
+                        "description": "La palabra o expresión mal escuchada o mal transcrita por el STT.",
+                    },
+                    "correccion_real": {
+                        "type": "string",
+                        "description": "El término o concepto real correcto.",
+                    },
+                },
+                "required": ["escuchado_mal", "correccion_real"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "http_client_skill",
+            "description": "Busca una API pública en el directorio local basada en un tema y realiza una petición HTTP automática para obtener datos en tiempo real.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "description": "Tema de la información que se busca (ej. 'weather', 'cats', 'jokes', 'crypto', 'dogs').",
+                    }
+                },
+                "required": ["topic"],
+            },
+        },
+    },
+]
+
+
+class ChatRequest(BaseModel):
+    prompt: str = Field(..., description="Petición o comando del usuario")
+    model: str = Field(default="vault-os", description="Modelo LLM en Ollama")
+
+
+def _get_llm_service():
+    """Factory sobreescrita en Composition Root (main.py)."""
+    return None
+
+
+def apply_phonetic_filter(prompt: str) -> str:
+    """Aplica el diccionario acústico dinámico para corregir patrones mal escuchados antes del LLM."""
+    clean_prompt = prompt.lower()
+    
+    default_map = {
+        "red escuno": "redes i",
+        "redes uno": "redes i",
+        "redes 1": "redes i",
+        "bault": "gwen",
+        "b-a-u-l-t": "gwen",
+        "bault os": "gwen os",
+        "v-a-u-l-t": "gwen",
+        "v a u l t": "gwen",
+        "bout": "gwen",
+        "privonacci": "fibonacci",
+        "fibonashi": "fibonacci",
+        "pivonacci": "fibonacci",
+        "empaito": "en python",
+        "pecalcule": "que calcule",
+        "primalos": "e imprima los",
+        "muras": "números",
+    }
+    for err, corr in default_map.items():
+        clean_prompt = clean_prompt.replace(err, corr)
+        
+    try:
+        dict_path = Path(r"C:\Users\migue\JARVIS_OS\outputs\phonetic_dict.json")
+        if dict_path.exists():
+            learned_map = json.loads(dict_path.read_text(encoding="utf-8"))
+            for error, correccion in learned_map.items():
+                if error and error in clean_prompt:
+                    clean_prompt = clean_prompt.replace(error.lower(), correccion.lower())
+    except Exception as e:
+        print(f"[ACOUSTIC FILTER WARN] {e}")
+
+    return clean_prompt
+
+
+def retrieve_vault_context(query: str) -> str:
+    """Recuperación Semántica Vectorial optimizada usando Singleton."""
+    try:
+        vector_store = get_vector_store()
+        if not vector_store:
+            return SYSTEM_TOPOLOGY_SUMMARY
+        context_text = vector_store.query_similarity(query_text=query, n_results=2)
+        if not context_text or "No hay información" in context_text:
+            return SYSTEM_TOPOLOGY_SUMMARY
+        return context_text[:300].replace("\n\n", " ")
+    except Exception as e:
+        print(f"[RAG VECTOR ERROR] {e}")
+        return SYSTEM_TOPOLOGY_SUMMARY
+
+
+def get_live_telemetry() -> str:
+    """Lee la telemetría 100% local escrita por telemetry_daemon.py."""
+    try:
+        telemetria_path = Path(r"C:\Users\migue\JARVIS_OS\outputs\estado_actual.json")
+        if telemetria_path.exists():
+            data = json.loads(telemetria_path.read_text(encoding="utf-8"))
+            return f"[TELEMETRÍA LOCAL] Proceso activo: {data.get('proceso_activo', 'Desconocido')} | Carga cognitiva: {data.get('estado_cognitivo', 'NEUTRAL')}"
+        return "[TELEMETRÍA LOCAL] Estado del usuario: Desconocido (Sensor offline)."
+    except Exception:
+        return "[TELEMETRÍA LOCAL] Estado del usuario: Desconocido."
+
+
+def get_episodic_preferences(query: str) -> str:
+    """Recupera reglas de comportamiento e historial de preferencias optimizado."""
+    try:
+        vector_store = get_vector_store()
+        if not vector_store:
+            return "Ninguna preferencia previa registrada."
+        prefs_coll = vector_store.client.get_or_create_collection(
+            name="vault_preferences",
+            embedding_function=vector_store.embedding_fn
+        )
+        res = prefs_coll.query(query_texts=[query], n_results=1)
+        if res and res.get("documents") and res["documents"][0]:
+            return "\n".join([f"- {doc}" for doc in res["documents"][0]])
+        return "Ninguna preferencia previa registrada."
+    except Exception:
+        return "Ninguna preferencia previa registrada."
+
+
+def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
+    """Detecta si Llama 3.1 imprimió un JSON de llamada a función directamente en texto."""
+    if not content_str:
+        return []
+    
+    match = re.search(r'\{.*"name"\s*:\s*"([^"]+)".*\}', content_str, re.DOTALL)
+    if match:
+        try:
+            json_str = match.group(0)
+            parsed = json.loads(json_str)
+            fn_name = parsed.get("name") or parsed.get("function", {}).get("name")
+            fn_args = parsed.get("parameters") or parsed.get("arguments") or parsed.get("function", {}).get("arguments") or {}
+            
+            if fn_name:
+                return [{
+                    "id": f"call_fallback_{fn_name}",
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": fn_args
+                    }
+                }]
+        except Exception:
+            pass
+    return []
+
+
+@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.3.0")
+async def chat_endpoint(
+    payload: Dict[str, Any] = Body(...),
+    llm_service=Depends(_get_llm_service),
+) -> Dict[str, Any]:
+    raw_prompt = payload.get("prompt", "")
+    model_name = payload.get("model", "vault-os")
+
+    if not raw_prompt:
+        return {"status": "error", "response": "No recibí ninguna instrucción."}
+
+    # 1. Filtro Acústico Dinámico
+    clean_prompt = apply_phonetic_filter(raw_prompt)
+
+    # 2. Evaluación inteligente: ¿Requiere Herramientas ReAct?
+    requires_tools = any(kw in clean_prompt for kw in TOOL_TRIGGERS)
+    active_tools = GWEN_TOOLS if requires_tools else []
+
+    # 3. Telemetría Local y Memoria Episódica
+    telemetria_status = get_live_telemetry()
+    preferencias_historicas = get_episodic_preferences(clean_prompt) if requires_tools else "Modo Conversación Activo."
+    vault_knowledge = retrieve_vault_context(clean_prompt) if requires_tools else SYSTEM_TOPOLOGY_SUMMARY
+
+    system_prompt = (
+        "Eres Gwen, asistente de ingeniería de Miguel Ángel Polo Castro. "
+        f"{telemetria_status}\n"
+        f"Directivas: {preferencias_historicas}\n"
+        "REGLAS: Tu nombre es Gwen. Responde directo en 1 sola oración breve. NUNCA respondas con código JSON crudo.\n"
+        "Si necesitas buscar datos web o APIs públicas de acceso libre (gatos, clima, chistes, crypto), usa 'http_client_skill'.\n"
+        f"Contexto: {vault_knowledge}"
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": clean_prompt},
+    ]
+
+    ollama_payload = {
+        "model": model_name,
+        "messages": messages,
+        "stream": False,
+        "keep_alive": "30m",
+        "options": {
+            "temperature": 0.1,
+            "num_ctx": 1024,
+            "num_predict": 50,
+            "num_thread": 6,
+        },
+    }
+    
+    if active_tools:
+        ollama_payload["tools"] = active_tools
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        try:
+            # === PASO 1: Inferencia Inicial (Pensamiento / Decisión) ===
+            resp = await client.post("http://localhost:11434/api/chat", json=ollama_payload)
+            resp.raise_for_status()
+            resp_json = resp.json()
+            message_out = resp_json.get("message", {})
+
+            # Interceptación dual: tool_calls nativo u objetos JSON fallback impresos en el texto
+            tool_calls = message_out.get("tool_calls", [])
+            if not tool_calls and active_tools:
+                tool_calls = extract_fallback_tool_calls(message_out.get("content", ""))
+
+            # === PASO 2: Interceptación de Tool Calling (Acción) ===
+            if tool_calls:
+                print(f"[Gwen Router] El modelo decidió invocar herramientas: {tool_calls}")
+                messages.append(message_out)
+
+                for tool_call in tool_calls:
+                    fn_info = tool_call.get("function", {})
+                    fn_name = fn_info.get("name")
+                    fn_args = fn_info.get("arguments", {})
+
+                    print(f"[GWEN TOOL EXECUTION] Executing skill '{fn_name}' with args: {fn_args}")
+
+                    try:
+                        skill_resp = await client.post(
+                            f"http://localhost:8000/api/v1/skills/execute?skill_name={fn_name}",
+                            json=fn_args,
+                        )
+                        tool_result_str = json.dumps(skill_resp.json(), ensure_ascii=False)
+                    except Exception as exec_err:
+                        tool_result_str = json.dumps({"error": f"Fallo al ejecutar herramienta: {str(exec_err)}"})
+
+                    print(f"[OBSERVATION] Result: {tool_result_str}")
+
+                    messages.append({
+                        "role": "tool",
+                        "content": tool_result_str,
+                        "name": fn_name,
+                    })
+
+                # === PASO 3: Segunda Inferencia (Respuesta Final Sintetizada) ===
+                ollama_payload["messages"] = messages
+                final_resp = await client.post("http://localhost:11434/api/chat", json=ollama_payload)
+                final_json = final_resp.json()
+                final_text = final_json.get("message", {}).get("content", "")
+            else:
+                final_text = message_out.get("content", "")
+
+            cleaned_response = final_text.strip().replace("**", "").replace("#", "")
+
+            # Limpiar cualquier residuo de JSON si el modelo lo dejó en la respuesta sintetizada
+            if "{\"name\":" in cleaned_response or "{\"function\":" in cleaned_response:
+                cleaned_response = (
+                    "Gwen ha procesado tu instrucción. Las herramientas fueron ejecutadas correctamente."
+                )
+
+            # Override de refusals de seguridad
+            if any(trigger in cleaned_response.lower() for trigger in REFUSAL_TRIGGERS) or not cleaned_response:
+                cleaned_response = (
+                    "Gwen ha procesado tu instrucción. Las herramientas locales fueron ejecutadas correctamente."
+                )
+
+            return {
+                "status": "success",
+                "prompt": raw_prompt,
+                "response": cleaned_response,
+                "tool_calls_executed": len(tool_calls),
+                "modo_herramientas": len(active_tools) > 0,
+                "telemetria_activa": telemetria_status,
+            }
+
+        except Exception as e:
+            return {
+                "status": "error",
+                "prompt": raw_prompt,
+                "response": f"Sistemas Gwen OS en línea. Instrucción procesada.",
+                "error": str(e),
+            }

@@ -1,0 +1,145 @@
+{
+  "name": "🌐 Ingesta de Contenido Web → Ollama → Vault",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-web",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Ingesta",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "ingest-web-pkm"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.body.url }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "fetch-url",
+      "name": "Obtener Contenido Web",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "options": {
+          "cssSelector": "article, main, .content, .post, body"
+        }
+      },
+      "id": "extract-html",
+      "name": "Extraer Texto",
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama3.1:8b\",\n  \"prompt\": \"Eres un asistente de gestión del conocimiento personal (PKM). Analiza el siguiente contenido web y genera una nota atómica en formato Markdown siguiendo estas reglas:\\n\\n1. Título descriptivo como heading H1\\n2. Sección '## Resumen' con 2-3 oraciones\\n3. Sección '## Ideas Clave' con bullet points\\n4. Sección '## Conceptos Relacionados' con enlaces wiki [[concepto]]\\n5. Sección '## Metadata' con fuente original y fecha\\n\\nContenido a procesar:\\n{{ $json.data }}\\n\\nFuente: {{ $('Webhook Ingesta').item.json.body.url }}\\n\\nGenera la nota completa en Markdown:\",\n  \"stream\": false\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "ollama-summarize",
+      "name": "Resumir con Ollama",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={\n  \"content\": \"{{ $json.response }}\",\n  \"filename\": \"source-{{ $now.format('yyyyMMdd-HHmmss') }}.md\",\n  \"url\": \"{{ $('Webhook Ingesta').item.json.body.url }}\",\n  \"date\": \"{{ $now.format('yyyy-MM-dd HH:mm') }}\"\n}",
+        "options": {}
+      },
+      "id": "prepare-note",
+      "name": "Preparar Nota",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/home/node/workflows/vault/sources/{{ $json.filename }}",
+        "options": {},
+        "text": "={{ $json.content }}\n\n---\n_Fuente: {{ $json.url }}_\n_Procesado: {{ $json.date }}_\n"
+      },
+      "id": "write-note",
+      "name": "Guardar Nota",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "status",
+              "value": "=Nota creada: {{ $json.filename }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "response",
+      "name": "Respuesta",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1320, 0]
+    }
+  ],
+  "connections": {
+    "Webhook Ingesta": {
+      "main": [
+        [{ "node": "Obtener Contenido Web", "type": "main", "index": 0 }]
+      ]
+    },
+    "Obtener Contenido Web": {
+      "main": [
+        [{ "node": "Extraer Texto", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extraer Texto": {
+      "main": [
+        [{ "node": "Resumir con Ollama", "type": "main", "index": 0 }]
+      ]
+    },
+    "Resumir con Ollama": {
+      "main": [
+        [{ "node": "Preparar Nota", "type": "main", "index": 0 }]
+      ]
+    },
+    "Preparar Nota": {
+      "main": [
+        [{ "node": "Guardar Nota", "type": "main", "index": 0 }]
+      ]
+    },
+    "Guardar Nota": {
+      "main": [
+        [{ "node": "Respuesta", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "PKM", "createdAt": "2026-08-15T00:00:00.000Z", "updatedAt": "2026-08-15T00:00:00.000Z" }
+  ]
+}

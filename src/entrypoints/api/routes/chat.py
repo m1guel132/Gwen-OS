@@ -1,12 +1,11 @@
 """
-Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.5.0)
-=============================================================================
+Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.5.1 Robust Fix)
+========================================================================================
 Orquestador ReAct para Gwen OS con:
 1. Inyección de Hora y Fecha en Vivo desde el Reloj de Windows.
-2. Auto-Evolución Asistida (self_evolution_skill) con Confirmación Previa del Usuario.
-3. Integración con Núcleo Nativo C++ (gwen_kernel.dll) para mediciones y distancia de edición.
-4. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client, spotify, self_evolution).
-5. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=50, num_thread=6, keep_alive=30m).
+2. Interceptación de Tool Calling con Sanitización Estricta (Cero JSON en TTS de voz).
+3. Parser de fallback tolerante a sintaxis JSON malformadas de Llama 3.1.
+4. Auto-Evolución Asistida (self_evolution_skill) y C++ Native Kernel (gwen_kernel.dll).
 """
 
 from fastapi import APIRouter, Depends, Body
@@ -37,7 +36,7 @@ def get_vector_store():
 
 
 SYSTEM_TOPOLOGY_SUMMARY = """
-- Gwen OS v2.5.0: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, C++ Native Kernel, Auto-Evolución y Control de Apps Windows.
+- Gwen OS v2.5.1: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, C++ Native Kernel, Spotify Skill & Control de Apps.
 """
 
 REFUSAL_TRIGGERS = [
@@ -362,16 +361,22 @@ def get_episodic_preferences(query: str) -> str:
 
 
 def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
-    """Detecta si Llama 3.1 imprimió un JSON de llamada a función directamente en texto."""
+    """Detecta si Llama 3.1 imprimió un JSON de llamada a función directamente en texto con soporte a sintaxis malformada."""
     if not content_str:
         return []
     
-    match = re.search(r'\{.*"name"\s*:\s*"([^"]+)".*\}', content_str, re.DOTALL)
+    # 1. Limpieza de sintaxis malformada común de Llama 3.1
+    cleaned_json_str = content_str
+    cleaned_json_str = re.sub(r'"parameters"\s*\{', '"parameters": {', cleaned_json_str)
+    cleaned_json_str = re.sub(r'"parameters"\{', '"parameters": {', cleaned_json_str)
+    cleaned_json_str = re.sub(r'"arguments"\s*\{', '"arguments": {', cleaned_json_str)
+    cleaned_json_str = re.sub(r'"arguments"\{', '"arguments": {', cleaned_json_str)
+
+    match = re.search(r'\{.*"name"\s*:\s*"([^"]+)".*\}', cleaned_json_str, re.DOTALL)
     if match:
         try:
             json_str = match.group(0)
-            json_str_clean = re.sub(r'"parameters"\s*\{', '"parameters": {', json_str)
-            parsed = json.loads(json_str_clean)
+            parsed = json.loads(json_str)
             fn_name = parsed.get("name") or parsed.get("function", {}).get("name")
             fn_args = parsed.get("parameters") or parsed.get("arguments") or parsed.get("function", {}).get("arguments") or {}
             
@@ -387,26 +392,48 @@ def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
         except Exception:
             pass
             
-    # Sub-patrón alternativo: {"action": "...", "query": "..."} directo para Spotify
+    # 2. Interceptación Regex Directa para Spotify y Control OS
     if "spotify_skill" in content_str or "spotify" in content_str.lower():
+        action = "open_app"
+        if "search" in content_str.lower():
+            action = "search"
+        elif "play" in content_str.lower() or "reproduce" in content_str.lower():
+            action = "play"
+
         match_query = re.search(r'"query"\s*:\s*"([^"]+)"', content_str)
-        if match_query:
-            return [{
-                "id": "call_fallback_spotify",
-                "type": "function",
-                "function": {
-                    "name": "spotify_skill",
-                    "arguments": {
-                        "action": "play",
-                        "query": match_query.group(1)
-                    }
+        query_val = match_query.group(1) if match_query else ""
+        
+        return [{
+            "id": "call_fallback_spotify",
+            "type": "function",
+            "function": {
+                "name": "spotify_skill",
+                "arguments": {
+                    "action": action,
+                    "query": query_val
                 }
-            }]
+            }
+        }]
+
+    if "os_control_skill" in content_str:
+        match_target = re.search(r'"target"\s*:\s*"([^"]+)"', content_str)
+        target_val = match_target.group(1) if match_target else "spotify"
+        return [{
+            "id": "call_fallback_os_control",
+            "type": "function",
+            "function": {
+                "name": "os_control_skill",
+                "arguments": {
+                    "action": "open_app",
+                    "target": target_val
+                }
+            }
+        }]
             
     return []
 
 
-@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.5.0")
+@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.5.1 Robust")
 async def chat_endpoint(
     payload: Dict[str, Any] = Body(...),
     llm_service=Depends(_get_llm_service),
@@ -439,10 +466,10 @@ async def chat_endpoint(
         "REGLAS:\n"
         "1. Tu nombre es Gwen.\n"
         f"2. Si te preguntan la hora o la fecha, responde con la hora exacta en vivo provista arriba: {current_time_str}.\n"
-        "3. Para abrir aplicaciones locales de Windows (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, etc.), usa 'os_control_skill' con action='open_app'.\n"
+        "3. Para abrir aplicaciones locales de Windows (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, etc.), usa 'spotify_skill' u 'os_control_skill'.\n"
         "4. Si vas a auto-modificar el código del sistema, DEBES proponer la mejora primero con 'self_evolution_skill' y preguntar al usuario si autoriza el cambio.\n"
         "5. Guarda cualquier nuevo aprendizaje en la Bóveda de Obsidian usando 'self_evolution_skill' con action='save_learned_knowledge'.\n"
-        "6. Responde directo en 1 o 2 oraciones breves. NUNCA respondas con código JSON crudo.\n"
+        "6. Responde directo en 1 sola oración breve. NUNCA respondas con código JSON crudo.\n"
         f"Contexto: {vault_knowledge}"
     )
 
@@ -519,11 +546,12 @@ async def chat_endpoint(
 
             cleaned_response = final_text.strip().replace("**", "").replace("#", "")
 
-            # Limpiar cualquier residuo de JSON si el modelo lo dejó en la respuesta sintetizada
-            if "{\"name\":" in cleaned_response or "{\"function\":" in cleaned_response:
-                cleaned_response = (
-                    "Gwen ha procesado tu instrucción. Las herramientas del sistema fueron ejecutadas correctamente."
-                )
+            # Sanitización Estricta: Eliminar CUALQUIER residuo de JSON impreso para que TTS NUNCA hable código JSON
+            if any(term in cleaned_response for term in ["{\"name\":", "{\"function\":", "{\"type\":", "\"parameters\"", "\"spotify_skill\"", "\"os_control_skill\""]) or cleaned_response.startswith("{"):
+                if "spotify" in clean_prompt.lower():
+                    cleaned_response = "Abriendo la aplicación de Spotify en tu computador..."
+                else:
+                    cleaned_response = "Gwen ha procesado tu instrucción. Las herramientas del sistema fueron ejecutadas correctamente."
 
             # Override de refusals de seguridad
             if any(trigger in cleaned_response.lower() for trigger in REFUSAL_TRIGGERS) or not cleaned_response:

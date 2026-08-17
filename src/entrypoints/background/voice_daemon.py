@@ -1,9 +1,9 @@
 """
-Gwen OS - Demonio de Voz Bilingüe Multihilo (Restricción Estricta ES/EN - Cero Portugués)
-========================================================================================
+Gwen OS - Demonio de Voz Bilingüe Multihilo (Restricción Estricta ES/EN - Cero Portugués - Fix Habla Recurrente)
+=============================================================================================================
 1. Hilo 1 (Listener): Captura audio reactivo mediante Push-to-Talk ('ctrl+space') con STT filtrado a 'es' o 'en'.
 2. Hilo 2 (Scheduler): Ejecuta rutinas autónomas e iniciativas por voz (Morning Briefing & Active Recall).
-3. Motor TTS Bilingüe (SAPI5 + langdetect): Bloqueado estrictamente para conmutar entre Español e Inglés únicamente.
+3. Motor TTS Bilingüe (SAPI5 + langdetect): Re-inicialización limpia por frase garantizando habla continua ilimitada.
 """
 
 import os
@@ -42,34 +42,7 @@ print("=" * 65)
 print("  GWEN OS - DEMONIO DE VOZ BILINGÜE ESTRICTO (ESPAÑOL / INGLÉS)")
 print("=" * 65)
 
-print("[1/3] Inicializando Motor TTS Bilingüe Estricto (SAPI5)...")
-
-def inicializar_voces():
-    engine = pyttsx3.init()
-    engine.setProperty('rate', 175)
-    voices = engine.getProperty('voices')
-    voz_es = None
-    voz_en = None
-    
-    for voice in voices:
-        name_lower = voice.name.lower()
-        id_lower = voice.id.lower()
-        if any(term in name_lower or term in id_lower for term in ["spanish", "es-", "helena", "sabina", "raul", "spanish_mexico", "spanish_spain"]):
-            voz_es = voice.id
-        elif any(term in name_lower or term in id_lower for term in ["english", "en-", "zira", "david", "mark", "english_us", "english_uk"]):
-            voz_en = voice.id
-            
-    if not voz_es and voices:
-        voz_es = voices[0].id
-    if not voz_en and voices:
-        voz_en = voices[0].id
-        
-    print(f"      Voz Español asignada: {voz_es}")
-    print(f"      Voz Inglés asignada:  {voz_en}")
-    return engine, voz_es, voz_en
-
-tts_engine, voz_es, voz_en = inicializar_voces()
-
+print("[1/3] Inicializando Motor TTS Bilingüe (SAPI5)...")
 print("[2/3] Cargando Modelo STT (Faster Whisper Base - Filtro ES/EN)...")
 stt_model = WhisperModel("base", device="cpu", compute_type="int8")
 
@@ -80,26 +53,47 @@ audio_lock = threading.Lock()
 
 
 def speak(text: str):
-    """Sintetiza voz con bloqueo estricto a Español o Inglés (ignora portugués o falsos positivos)."""
+    """Sintetiza voz de forma 100% confiable e ilimitada re-inicializando pyttsx3 por frase."""
+    if not text:
+        return
+        
     with audio_lock:
         try:
             detected_lang = detect(text)
         except Exception:
             detected_lang = 'es'
             
-        # Si detecta inglés ('en'), usar voz en inglés. Para CUALQUIER otro idioma (pt, es, etc.), forzar voz en español.
-        if detected_lang == 'en' and voz_en:
-            target_voice = voz_en
-            idioma_label = 'EN'
-        else:
-            target_voice = voz_es if voz_es else tts_engine.getProperty('voices')[0].id
-            idioma_label = 'ES'
-            
         try:
-            tts_engine.setProperty('voice', target_voice)
+            engine = pyttsx3.init()
+            engine.setProperty('rate', 175)
+            voices = engine.getProperty('voices')
+            
+            target_voice = None
+            if detected_lang == 'en':
+                for v in voices:
+                    name_id = (v.name + " " + v.id).lower()
+                    if any(term in name_id for term in ["zira", "david", "mark", "english", "en-"]):
+                        target_voice = v.id
+                        break
+                        
+            if not target_voice:
+                for v in voices:
+                    name_id = (v.name + " " + v.id).lower()
+                    if any(term in name_id for term in ["sabina", "helena", "raul", "spanish", "es-"]):
+                        target_voice = v.id
+                        break
+                        
+            if not target_voice and voices:
+                target_voice = voices[0].id
+
+            if target_voice:
+                engine.setProperty('voice', target_voice)
+                
+            idioma_label = 'EN' if detected_lang == 'en' else 'ES'
             print(f"\n[GWEN OS] 🔊 Hablando ({idioma_label}): {text}")
-            tts_engine.say(text)
-            tts_engine.runAndWait()
+            engine.say(text)
+            engine.runAndWait()
+            engine.stop()
         except Exception as e:
             print(f"[!] Error en síntesis TTS: {str(e)}")
 
@@ -138,43 +132,38 @@ def morning_briefing():
         f"Genera un resumen matutino militar y conciso de 2 oraciones para voz "
         f"basado en esta agenda del usuario: '{content[:300]}'."
     )
-    briefing_text = query_llm_gateway(prompt)
-    speak(briefing_text)
+    respuesta = query_llm_gateway(prompt)
+    speak(respuesta)
 
 
-def spontaneous_active_recall():
-    """Selecciona un nodo aleatorio de la bóveda e interrumpe con un examen oral."""
-    print("\n[🧠 PROACTIVO] Disparando Spontaneous Active Recall...")
-    raw_dir = VAULT_BASE / "raw"
-    wiki_dir = VAULT_BASE / "wiki"
+def active_recall_quiz():
+    """Genera y dicta una pregunta sorpresa de repaso basada en las notas de la Bóveda."""
+    print("\n[⏰ PROACTIVO] Disparando Active Recall Quiz...")
+    wiki_path = VAULT_BASE / "wiki"
+    notes = list(wiki_path.glob("*.md")) if wiki_path.exists() else []
     
-    all_files = list(raw_dir.glob("*.md")) + list(wiki_dir.glob("*.md"))
-    if not all_files:
+    if not notes:
         return
-
-    random_file = random.choice(all_files)
-    file_content = random_file.read_text(encoding="utf-8")[:400]
-
+        
+    random_note = random.choice(notes)
+    content = random_note.read_text(encoding="utf-8")[:300]
     prompt = (
-        f"Basado en este apunte académico sobre {random_file.stem}: '{file_content}', "
-        f"hazme UNA sola pregunta técnica de examen oral directa y concisa para evaluar mi retención."
+        f"Genera 1 sola pregunta rápida de repaso tipo examen oral basada en este concepto: '{content}'."
     )
-    question = query_llm_gateway(prompt)
-    speak(f"Ingeniero, evaluación técnica espontánea sobre {random_file.stem}. {question}")
+    pregunta = query_llm_gateway(prompt)
+    speak(f"Pregunta de repaso activo sobre {random_note.stem}: {pregunta}")
 
 
-def run_scheduler_thread():
-    """Hilo secundario que ejecuta las tareas programadas sin bloquear la escucha."""
-    schedule.every().day.at("07:00").do(morning_briefing)
-    schedule.every().day.at("16:00").do(spontaneous_active_recall)
+# Programar tareas cron autónomas
+schedule.every().day.at("08:00").do(morning_briefing)
+schedule.every(2).hours.do(active_recall_quiz)
 
+
+def run_proactive_scheduler():
+    """Ejecuta el bucle de eventos para el scheduler proactivo en segundo plano."""
     while True:
-        try:
-            schedule.run_pending()
-            time.sleep(1)
-        except Exception as e:
-            print(f"[!] Error en Scheduler: {str(e)}")
-            time.sleep(5)
+        schedule.run_pending()
+        time.sleep(30)
 
 
 # ==========================================
@@ -184,13 +173,13 @@ def process_audio():
     """Transcribe el audio localmente filtrando cualquier idioma que no sea 'es' o 'en'."""
     print("\n[🎙️] Transcribiendo audio con Faster-Whisper (Filtro ES/EN)...")
     try:
-        segments, info = stt_model.transcribe(AUDIO_FILE, beam_size=5, language=None)
+        segments, info = stt_model.transcribe(AUDIO_FILE, beam_size=1, best_of=1, language=None)
         detected_lang = info.language
         
         # Si Whisper auto-detectó un idioma fuera de [es, en] (ej. pt, fr, gl), forzar re-transcripción en Español
         if detected_lang not in ALLOWED_STT_LANGUAGES:
             print(f"[GWEN STT WARN] Idioma detectado '{detected_lang}' no es Español ni Inglés. Forzando re-transcripción a Español ('es')...")
-            segments, info = stt_model.transcribe(AUDIO_FILE, beam_size=5, language="es")
+            segments, info = stt_model.transcribe(AUDIO_FILE, beam_size=1, best_of=1, language="es")
             detected_lang = "es"
             
         transcription = " ".join([segment.text for segment in segments]).strip()
@@ -218,44 +207,50 @@ def record_audio_buffer() -> np.ndarray:
             data, overflowed = stream.read(chunk_size)
             if not overflowed:
                 audio_frames.append(data)
-            time.sleep(0.01)
-            
+                
     if audio_frames:
         return np.concatenate(audio_frames, axis=0)
     return np.array([], dtype='float32')
 
 
-def listen_loop():
+def listen_push_to_talk():
+    """Bucle principal de captura de voz reactivo por Push-to-Talk."""
+    print(f"[🟢] Escuchando activación. Presiona y mantén presionado '{HOTKEY}' para hablar.")
+    
     while True:
         try:
-            keyboard.wait(HOTKEY)
-            
-            print("\n[REC] Grabando... (Suelta las teclas para enviar)")
-            audio_buffer = record_audio_buffer()
-            
-            print("[STOP] Procesando buffer de audio...")
-
-            if len(audio_buffer) > 0:
-                peak = np.max(np.abs(audio_buffer))
-                if peak < 0.005:
-                    print("[!] AVISO: El micrófono capturó silencio o volumen muy bajo.")
-                else:
-                    sf.write(AUDIO_FILE, audio_buffer, SAMPLE_RATE)
+            if keyboard.is_pressed(HOTKEY):
+                print(f"\n[REC] Grabando... (Suelta '{HOTKEY}' para enviar)")
+                audio_data = record_audio_buffer()
+                print("[STOP] Procesando buffer de audio...")
+                
+                if len(audio_data) > 0:
+                    sf.write(AUDIO_FILE, audio_data, SAMPLE_RATE)
                     process_audio()
-
-            time.sleep(0.5)
-        except KeyboardInterrupt:
-            print("\nDeteniendo demonio de voz de Gwen OS...")
-            break
+                    if os.path.exists(AUDIO_FILE):
+                        try:
+                            os.remove(AUDIO_FILE)
+                        except Exception:
+                            pass
+                else:
+                    print("[!] Grabación vacía.")
+                    
+                time.sleep(0.5)
+            else:
+                time.sleep(0.05)
         except Exception as e:
-            print(f"[!] Error en bucle de captura: {str(e)}")
+            print(f"[!] Error en bucle PTT: {str(e)}")
             time.sleep(1)
 
 
 if __name__ == "__main__":
-    # Iniciar Hilo 2 (Scheduler Proactivo) en segundo plano
-    scheduler_thread = threading.Thread(target=run_scheduler_thread, daemon=True)
+    # Iniciar hilo de rutinas proactivas autónomas
+    scheduler_thread = threading.Thread(target=run_proactive_scheduler, daemon=True)
     scheduler_thread.start()
-
-    # Iniciar Hilo 1 (Listener Reactivo) en hilo principal
-    listen_loop()
+    print("[+] Hilo proactivo de agenda activo.")
+    
+    # Iniciar bucle principal de Push-to-Talk
+    try:
+        listen_push_to_talk()
+    except KeyboardInterrupt:
+        print("\nDeteniendo demonio de voz...")

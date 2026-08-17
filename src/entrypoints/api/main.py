@@ -21,6 +21,7 @@ from ...skills.interpreter_skill import InterpreterSkill
 from ...skills.os_control_skill import OSControlSkill
 from ...skills.phonetic_skill import PhoneticLearningSkill
 from ...skills.http_client_skill import HttpClientSkill
+from ...skills.spotify_skill import SpotifySkill
 
 from ...domain.use_cases.sync_notion_to_obsidian import SyncNotionToObsidianUseCase
 from ...domain.use_cases.system_health_check import SystemHealthCheckUseCase
@@ -47,6 +48,7 @@ interpreter_skill = InterpreterSkill()
 os_control_skill = OSControlSkill()
 phonetic_skill = PhoneticLearningSkill()
 http_client_skill = HttpClientSkill()
+spotify_skill = SpotifySkill()
 
 # === Composition Root: Inyección en Casos de Uso ===
 sync_use_case = SyncNotionToObsidianUseCase(
@@ -68,6 +70,7 @@ skills_use_case = ExecuteSkillUseCase(
         os_control_skill,
         phonetic_skill,
         http_client_skill,
+        spotify_skill,
     ]
 )
 
@@ -75,8 +78,8 @@ skills_use_case = ExecuteSkillUseCase(
 app = FastAPI(
     title="Gwen OS Control Plane API",
     description="API Gateway del ecosistema Gwen OS Hexagonal. "
-                "Expone endpoints de telemetría, operaciones ETL, Canvas LMS, Motor ReAct de Habilidades, Intérprete, Control OS, Diccionario Acústico y Cliente HTTP APIs Públicas.",
-    version="2.3.0",
+                "Expone endpoints de telemetría, operaciones ETL, Canvas LMS, Motor ReAct de Habilidades, Intérprete, Control OS, Diccionario Acústico, Cliente HTTP y Spotify Skill.",
+    version="2.4.0",
 )
 
 app.add_middleware(
@@ -105,7 +108,7 @@ app.include_router(canvas_router)
 async def root():
     return {
         "service": "Gwen OS Control Plane API",
-        "version": "2.3.0",
+        "version": "2.4.0",
         "architecture": "Hexagonal (Ports & Adapters)",
         "endpoints": {
             "health": "/health/",
@@ -116,7 +119,7 @@ async def root():
             "skills": "/api/v1/skills/",
             "chat": "/api/v1/chat/",
             "canvas_sync": "/api/v1/canvas/sync",
-            "execute_http_client": "/api/v1/skills/execute?skill_name=http_client_skill",
+            "execute_spotify": "/api/v1/skills/execute?skill_name=spotify_skill",
             "docs": "/docs",
         },
     }

@@ -1,10 +1,10 @@
 """
-Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.3.0)
+Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.4.0)
 =============================================================================
 Orquestador ReAct para Gwen OS con:
 1. Singleton de VectorStoreAdapter (Cero sobrecosto I/O de ChromaDB por request).
-2. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client).
-3. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=45, num_thread=6, keep_alive=30m).
+2. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client, spotify).
+3. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=50, num_thread=6, keep_alive=30m).
 4. Filtro Acústico Dinámico e Identidad Gwen OS.
 """
 
@@ -34,7 +34,7 @@ def get_vector_store():
 
 
 SYSTEM_TOPOLOGY_SUMMARY = """
-- Gwen OS: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian y Catálogo 700+ Public APIs.
+- Gwen OS: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, Public APIs y Spotify Integration.
 - Voz: Faster-Whisper Auto-STT (beam_size=1) + Pyttsx3 SAPI5 TTS bilingüe (ES/EN).
 """
 
@@ -52,7 +52,8 @@ TOOL_TRIGGERS = [
     "guarda", "recuerda", "preferencia", "regla", "crea", "crear", "carpeta", "escritorio",
     "ejecuta", "ejecutar", "código", "python", "script", "fibonacci", "corrección",
     "acústica", "escuchado", "bóveda", "pdf", "ingesta", "extrae", "open", "abre", "leer", "escribe",
-    "api", "apis", "http", "petición", "peticion", "web", "clima", "weather", "gatos", "cats", "chistes", "jokes", "crypto", "perros", "dogs"
+    "api", "apis", "http", "petición", "peticion", "web", "clima", "weather", "gatos", "cats", "chistes", "jokes", "crypto", "perros", "dogs",
+    "spotify", "música", "musica", "canción", "cancion", "reproduce", "reproducir", "play", "pista", "artista", "álbum", "album"
 ]
 
 # Catálogo de Herramientas Local expuesto a Ollama (Gwen OS)
@@ -205,6 +206,28 @@ GWEN_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "spotify_skill",
+            "description": "Busca o reproduce canciones, artistas o música en Spotify usando la API oficial.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["search", "play", "open_app"],
+                        "description": "Acción: 'search' para buscar, 'play' para reproducir o 'open_app' para abrir Spotify.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Nombre de la canción, artista o género a reproducir o buscar.",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 
@@ -310,7 +333,8 @@ def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
     if match:
         try:
             json_str = match.group(0)
-            parsed = json.loads(json_str)
+            json_str_clean = re.sub(r'"parameters"\s*\{', '"parameters": {', json_str)
+            parsed = json.loads(json_str_clean)
             fn_name = parsed.get("name") or parsed.get("function", {}).get("name")
             fn_args = parsed.get("parameters") or parsed.get("arguments") or parsed.get("function", {}).get("arguments") or {}
             
@@ -325,10 +349,27 @@ def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
                 }]
         except Exception:
             pass
+            
+    # Sub-patrón alternativo: {"action": "...", "query": "..."} directo para Spotify
+    if "spotify_skill" in content_str or "spotify" in content_str.lower():
+        match_query = re.search(r'"query"\s*:\s*"([^"]+)"', content_str)
+        if match_query:
+            return [{
+                "id": "call_fallback_spotify",
+                "type": "function",
+                "function": {
+                    "name": "spotify_skill",
+                    "arguments": {
+                        "action": "play",
+                        "query": match_query.group(1)
+                    }
+                }
+            }]
+            
     return []
 
 
-@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.3.0")
+@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.4.0")
 async def chat_endpoint(
     payload: Dict[str, Any] = Body(...),
     llm_service=Depends(_get_llm_service),
@@ -356,7 +397,7 @@ async def chat_endpoint(
         f"{telemetria_status}\n"
         f"Directivas: {preferencias_historicas}\n"
         "REGLAS: Tu nombre es Gwen. Responde directo en 1 sola oración breve. NUNCA respondas con código JSON crudo.\n"
-        "Si necesitas buscar datos web o APIs públicas de acceso libre (gatos, clima, chistes, crypto), usa 'http_client_skill'.\n"
+        "Si piden música, Spotify o canciones, usa 'spotify_skill'.\n"
         f"Contexto: {vault_knowledge}"
     )
 

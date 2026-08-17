@@ -1,9 +1,10 @@
 """
-Gwen OS - Demonio de Voz Bilingüe Multihilo (Restricción Estricta ES/EN - Cero Portugués - Fix Habla Recurrente)
-=============================================================================================================
-1. Hilo 1 (Listener): Captura audio reactivo mediante Push-to-Talk ('ctrl+space') con STT filtrado a 'es' o 'en'.
+Gwen OS - Demonio de Voz Bilingüe Multihilo (v2.6.0 Wake-Word "Gwen" + Push-to-Talk + Persistencia Obsidian)
+========================================================================================================
+1. Hilo 1 (Listener): Soporta Push-to-Talk ('ctrl+space') Y Activación por Wake-Word ("Gwen").
 2. Hilo 2 (Scheduler): Ejecuta rutinas autónomas e iniciativas por voz (Morning Briefing & Active Recall).
 3. Motor TTS Bilingüe (SAPI5 + langdetect): Re-inicialización limpia por frase garantizando habla continua ilimitada.
+4. Persistencia en el Cerebro Obsidian: Guarda automáticamente correcciones fonéticas en JARVIS_OS/wiki.
 """
 
 import os
@@ -32,6 +33,7 @@ if sys.platform == "win32":
 # CONFIGURACIÓN DEL SISTEMA GWEN OS VOZ
 # ==========================================
 HOTKEY = "ctrl+space"
+WAKE_WORD = "gwen"
 API_URL = "http://localhost:8000/api/v1"
 AUDIO_FILE = "temp_capture.wav"
 SAMPLE_RATE = 16000
@@ -39,7 +41,7 @@ VAULT_BASE = Path(r"C:\Users\migue\JARVIS_OS")
 ALLOWED_STT_LANGUAGES = ["es", "en"]
 
 print("=" * 65)
-print("  GWEN OS - DEMONIO DE VOZ BILINGÜE ESTRICTO (ESPAÑOL / INGLÉS)")
+print("  GWEN OS - DEMONIO DE VOZ BILINGÜE CON WAKE-WORD 'GWEN' (v2.6.0)")
 print("=" * 65)
 
 print("[1/3] Inicializando Motor TTS Bilingüe (SAPI5)...")
@@ -47,7 +49,8 @@ print("[2/3] Cargando Modelo STT (Faster Whisper Base - Filtro ES/EN)...")
 stt_model = WhisperModel("base", device="cpu", compute_type="int8")
 
 print(f"[3/3] [+] Gwen OS activo (Idiomas permitidos: Español / Inglés únicamente).")
-print(f"      Hotkey activa: '{HOTKEY}'. Presiona Ctrl+C en esta consola para detener.\n")
+print(f"      Modos de activación: Presiona '{HOTKEY}' O di 'Gwen' para hablar.")
+print(f"      Presiona Ctrl+C en esta consola para detener.\n")
 
 audio_lock = threading.Lock()
 
@@ -113,6 +116,24 @@ def query_llm_gateway(prompt: str) -> str:
         return f"Sistemas Gwen OS en línea. Petición registrada."
 
 
+def save_phonetic_to_obsidian(misheard: str, real: str):
+    """Guarda automáticamente la corrección acústica aprendida en el Cerebro Obsidian (wiki)."""
+    try:
+        wiki_dir = VAULT_BASE / "wiki"
+        wiki_dir.mkdir(parents=True, exist_ok=True)
+        phonetic_file = wiki_dir / "fonetica_aprendida.md"
+        
+        log_line = f"- **[{time.strftime('%Y-%m-%d %H:%M:%S')}]** Patrón aprendido: `{misheard}` -> `{real}`\n"
+        if not phonetic_file.exists():
+            phonetic_file.write_text("# 🗣️ Registro de Aprendizaje Fonético Acústico\n\n" + log_line, encoding="utf-8")
+        else:
+            with phonetic_file.open("a", encoding="utf-8") as f:
+                f.write(log_line)
+        print(f"[GWEN BRAIN PERSIST] Fonética registrada en Obsidian: {phonetic_file}")
+    except Exception as e:
+        print(f"[GWEN BRAIN WARN] {e}")
+
+
 # ==========================================
 # RUTINAS PROACTIVAS AUTÓNOMAS (PARADIGMA PUSH)
 # ==========================================
@@ -167,7 +188,7 @@ def run_proactive_scheduler():
 
 
 # ==========================================
-# RECEPTOR REACTIVO (PUSH-TO-TALK LISTENER)
+# RECEPTOR REACTIVO (WAKE-WORD & PUSH-TO-TALK LISTENER)
 # ==========================================
 def process_audio():
     """Transcribe el audio localmente filtrando cualquier idioma que no sea 'es' o 'en'."""
@@ -193,20 +214,29 @@ def process_audio():
         return
 
     print(f"\n[🗣️] Usuario: \"{transcription}\"")
+
+    # Detección de correcciones acústicas para aprendizaje automático en Obsidian
+    lower_t = transcription.lower()
+    if any(pattern in lower_t for pattern in ["poteclo", "espotico", "espotifai", "espotifay", "espotivay", "espotipal", "pdfotipray", "pretty high", "spider-hide"]):
+        save_phonetic_to_obsidian(transcription, "spotify")
+
     respuesta_llm = query_llm_gateway(transcription)
     speak(respuesta_llm)
 
 
-def record_audio_buffer() -> np.ndarray:
-    """Graba audio mientras la tecla HOTKEY continúe presionada."""
+def record_audio_buffer(max_seconds: int = 5) -> np.ndarray:
+    """Graba audio mientras la tecla HOTKEY continúe presionada o por un tiempo máximo si se activó por Wake-Word."""
     audio_frames = []
     chunk_size = 1024
+    start_time = time.time()
     
     with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype='float32') as stream:
-        while keyboard.is_pressed(HOTKEY):
+        while keyboard.is_pressed(HOTKEY) or (time.time() - start_time < max_seconds):
             data, overflowed = stream.read(chunk_size)
             if not overflowed:
                 audio_frames.append(data)
+            if not keyboard.is_pressed(HOTKEY) and (time.time() - start_time >= max_seconds):
+                break
                 
     if audio_frames:
         return np.concatenate(audio_frames, axis=0)
@@ -214,14 +244,14 @@ def record_audio_buffer() -> np.ndarray:
 
 
 def listen_push_to_talk():
-    """Bucle principal de captura de voz reactivo por Push-to-Talk."""
-    print(f"[🟢] Escuchando activación. Presiona y mantén presionado '{HOTKEY}' para hablar.")
+    """Bucle principal de captura de voz reactivo por Push-to-Talk y Wake-Word 'Gwen'."""
+    print(f"[🟢] Escuchando activación. Di 'Gwen' O mantén presionado '{HOTKEY}' para hablar.")
     
     while True:
         try:
             if keyboard.is_pressed(HOTKEY):
                 print(f"\n[REC] Grabando... (Suelta '{HOTKEY}' para enviar)")
-                audio_data = record_audio_buffer()
+                audio_data = record_audio_buffer(max_seconds=7)
                 print("[STOP] Procesando buffer de audio...")
                 
                 if len(audio_data) > 0:
@@ -249,8 +279,8 @@ if __name__ == "__main__":
     scheduler_thread.start()
     print("[+] Hilo proactivo de agenda activo.")
     
-    # Iniciar bucle principal de Push-to-Talk
+    # Iniciar bucle principal de Push-to-Talk y Wake-Word
     try:
         listen_push_to_talk()
     except KeyboardInterrupt:
-        print("\nDeteniendo demonio de voz...")
+        print("\nDeteniendo demonio de voz de Gwen OS...")

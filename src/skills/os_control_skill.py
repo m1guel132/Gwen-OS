@@ -1,8 +1,9 @@
 """
-Habilidad Concreta: OSControlSkill (Manipulación del Entorno Windows v2.5.0)
-=============================================================================
-Permite a Gwen OS crear directorios en el Escritorio (Desktop), abrir cualquier
-aplicación del sistema operativo Windows y controlar programas locales.
+Habilidad Concreta: OSControlSkill (Lanzador Físico de Aplicaciones Windows v2.6.0)
+==================================================================================
+Permite a Gwen OS lanzar físicamente la ventana ejecutable de cualquier aplicación
+de Windows (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, Obsidian, etc.)
+utilizando os.startfile() y comandos de shell del sistema.
 """
 
 import os
@@ -18,30 +19,83 @@ except ImportError:
     sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
     from src.domain.ports.skill import ISkill
 
-APP_MAP = {
-    "spotify": "start spotify:",
-    "code": "code",
-    "vscode": "code",
-    "visual studio code": "code",
-    "chrome": "start chrome",
-    "google chrome": "start chrome",
-    "calculator": "calc",
-    "calculadora": "calc",
-    "notepad": "notepad",
-    "bloc de notas": "notepad",
-    "obsidian": "start obsidian:",
-    "discord": "start discord:",
-    "terminal": "start wt",
-    "cmd": "start cmd",
-    "powershell": "start powershell",
-    "edge": "start msedge",
-    "explorer": "explorer",
-    "escritorio": "explorer C:\\Users\\migue\\Desktop",
-}
+
+def launch_windows_app(app_name: str) -> bool:
+    """Lanza físicamente la ventana de la aplicación de Windows usando os.startfile o ejecutable directo."""
+    app_clean = app_name.lower().strip()
+
+    # 1. Spotify
+    if "spotify" in app_clean:
+        possible_paths = [
+            Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "Spotify.exe",
+            Path(r"C:\Users\migue\AppData\Roaming\Spotify\Spotify.exe"),
+            Path(r"C:\Program Files\Spotify\Spotify.exe"),
+            Path(r"C:\Program Files (x86)\Spotify\Spotify.exe"),
+        ]
+        for path in possible_paths:
+            if path.exists():
+                try:
+                    os.startfile(str(path))
+                    print(f"[OS LAUNCH] Spotify iniciado desde ejecutable: {path}")
+                    return True
+                except Exception as e:
+                    print(f"[OS LAUNCH WARN] {e}")
+
+        try:
+            os.startfile("spotify:")
+            return True
+        except Exception:
+            webbrowser.open("https://open.spotify.com")
+            return True
+
+    # 2. Chrome
+    if "chrome" in app_clean:
+        possible_paths = [
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        ]
+        for path in possible_paths:
+            if path.exists():
+                os.startfile(str(path))
+                return True
+        subprocess.Popen("start chrome", shell=True)
+        return True
+
+    # 3. Visual Studio Code
+    if any(k in app_clean for k in ["code", "vscode", "visual studio"]):
+        subprocess.Popen("code", shell=True)
+        return True
+
+    # 4. Calculadora
+    if any(k in app_clean for k in ["calc", "calculadora"]):
+        os.system("start calc")
+        return True
+
+    # 5. Bloc de Notas
+    if any(k in app_clean for k in ["notepad", "bloc", "notas"]):
+        os.system("start notepad")
+        return True
+
+    # 6. Obsidian
+    if "obsidian" in app_clean:
+        try:
+            os.startfile("obsidian:")
+        except Exception:
+            subprocess.Popen("start obsidian", shell=True)
+        return True
+
+    # Generic Fallback
+    try:
+        subprocess.Popen(f"start {app_clean}", shell=True)
+        return True
+    except Exception as e:
+        print(f"[OS LAUNCH ERROR] {e}")
+        return False
 
 
 class OSControlSkill(ISkill):
-    """Habilidad atómica para control de directorios y aplicaciones de Windows."""
+    """Habilidad atómica para control de directorios y lanzamiento de aplicaciones Windows."""
 
     def __init__(self):
         self.desktop_path = Path(r"C:\Users\migue\Desktop")
@@ -54,7 +108,7 @@ class OSControlSkill(ISkill):
     def description(self) -> str:
         return (
             "Crea carpetas o directorios en el Escritorio de Windows (Desktop) "
-            "y abre aplicaciones del sistema operativo (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, Discord, etc.)."
+            "y abre aplicaciones del sistema operativo (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, Obsidian, etc.)."
         )
 
     @property
@@ -99,22 +153,15 @@ class OSControlSkill(ISkill):
                 return {"success": False, "error": f"Fallo al crear carpeta en Escritorio: {str(e)}"}
 
         elif action_clean == "open_app":
-            try:
-                if target_clean in APP_MAP:
-                    cmd = APP_MAP[target_clean]
-                else:
-                    cmd = f"start {target}"
-
-                subprocess.Popen(cmd, shell=True)
-                print(f"[OS CONTROL] Aplicación iniciada con comando: {cmd}")
+            launched = launch_windows_app(target_clean)
+            if launched:
                 return {
                     "success": True,
                     "action": "open_app",
                     "target": target,
-                    "message": f"Aplicación '{target}' iniciada exitosamente en Windows.",
+                    "message": f"Aplicación '{target}' abierta en tu pantalla de Windows.",
                 }
-            except Exception as e:
-                return {"success": False, "error": f"Fallo al abrir aplicación '{target}': {str(e)}"}
+            return {"success": False, "error": f"No se pudo iniciar la aplicación '{target}'."}
 
         return {"success": False, "error": "Acción desconocida."}
 

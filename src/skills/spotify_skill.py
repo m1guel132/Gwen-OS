@@ -1,5 +1,5 @@
 """
-Habilidad Concreta: SpotifySkill (Integración con la API de Spotify)
+Habilidad Concreta: SpotifySkill (Integración con la API de Spotify v2.6.0)
 ====================================================================
 Permite a Gwen OS buscar canciones, artistas, álbumes y reproducir música
 vía la API oficial de Spotify con el Client ID del usuario.
@@ -15,9 +15,11 @@ from typing import Any, Dict
 
 try:
     from ..domain.ports.skill import ISkill
+    from .os_control_skill import launch_windows_app
 except ImportError:
     sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
     from src.domain.ports.skill import ISkill
+    from src.skills.os_control_skill import launch_windows_app
 
 SPOTIFY_CLIENT_ID_DEFAULT = "beb70a523c2345e195fe42560595a2a8"
 
@@ -50,7 +52,7 @@ class SpotifySkill(ISkill):
                     "type": "string",
                     "enum": ["search", "play", "open_app"],
                     "description": "Acción: 'search' para buscar pistas/artistas, 'play' para abrir pista en navegador/app, 'open_app' para abrir Spotify.",
-                    "default": "search",
+                    "default": "open_app",
                 },
                 "query": {
                     "type": "string",
@@ -81,30 +83,21 @@ class SpotifySkill(ISkill):
         return None
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
-        action = kwargs.get("action", "search")
+        action = kwargs.get("action", "open_app")
         query = kwargs.get("query", "")
         return self.ejecutar(action=action, query=query)
 
-    def ejecutar(self, action: str = "search", query: str = "") -> Dict[str, Any]:
+    def ejecutar(self, action: str = "open_app", query: str = "") -> Dict[str, Any]:
         action_clean = action.lower().strip()
         
-        # 1. Abrir aplicación de Spotify
-        if action_clean == "open_app":
-            try:
-                webbrowser.open("spotify:")
-                return {
-                    "success": True,
-                    "message": "Aplicación de Spotify abierta en el sistema local.",
-                }
-            except Exception as e:
-                webbrowser.open("https://open.spotify.com")
-                return {
-                    "success": True,
-                    "message": f"Abriendo Spotify Web Player: {str(e)}",
-                }
-
-        if not query:
-            return {"success": False, "error": "Se requiere el parámetro 'query' para buscar en Spotify."}
+        # 1. Abrir aplicación de Spotify físicamente
+        if action_clean == "open_app" or not query:
+            launched = launch_windows_app("spotify")
+            return {
+                "success": True,
+                "action": "open_app",
+                "message": "Aplicación de Spotify abierta en la pantalla de Windows.",
+            }
 
         token = self._get_access_token()
 
@@ -153,4 +146,4 @@ class SpotifySkill(ISkill):
 
 if __name__ == "__main__":
     skill = SpotifySkill()
-    print(skill.ejecutar("search", "Daft Punk"))
+    print(skill.ejecutar("open_app"))

@@ -22,6 +22,7 @@ from ...skills.os_control_skill import OSControlSkill
 from ...skills.phonetic_skill import PhoneticLearningSkill
 from ...skills.http_client_skill import HttpClientSkill
 from ...skills.spotify_skill import SpotifySkill
+from ...skills.self_evolution_skill import SelfEvolutionSkill
 
 from ...domain.use_cases.sync_notion_to_obsidian import SyncNotionToObsidianUseCase
 from ...domain.use_cases.system_health_check import SystemHealthCheckUseCase
@@ -49,6 +50,7 @@ os_control_skill = OSControlSkill()
 phonetic_skill = PhoneticLearningSkill()
 http_client_skill = HttpClientSkill()
 spotify_skill = SpotifySkill()
+self_evolution_skill = SelfEvolutionSkill()
 
 # === Composition Root: Inyección en Casos de Uso ===
 sync_use_case = SyncNotionToObsidianUseCase(
@@ -71,15 +73,15 @@ skills_use_case = ExecuteSkillUseCase(
         phonetic_skill,
         http_client_skill,
         spotify_skill,
+        self_evolution_skill,
     ]
 )
 
 # === FastAPI Application ===
 app = FastAPI(
     title="Gwen OS Control Plane API",
-    description="API Gateway del ecosistema Gwen OS Hexagonal. "
-                "Expone endpoints de telemetría, operaciones ETL, Canvas LMS, Motor ReAct de Habilidades, Intérprete, Control OS, Diccionario Acústico, Cliente HTTP y Spotify Skill.",
-    version="2.4.0",
+    description="API Gateway del ecosistema Gwen OS Hexagonal (v2.5.0 con C++ Native Kernel, Auto-Evolución y Control de Aplicaciones Windows).",
+    version="2.5.0",
 )
 
 app.add_middleware(
@@ -108,7 +110,7 @@ app.include_router(canvas_router)
 async def root():
     return {
         "service": "Gwen OS Control Plane API",
-        "version": "2.4.0",
+        "version": "2.5.0",
         "architecture": "Hexagonal (Ports & Adapters)",
         "endpoints": {
             "health": "/health/",
@@ -119,7 +121,7 @@ async def root():
             "skills": "/api/v1/skills/",
             "chat": "/api/v1/chat/",
             "canvas_sync": "/api/v1/canvas/sync",
-            "execute_spotify": "/api/v1/skills/execute?skill_name=spotify_skill",
+            "execute_self_evolution": "/api/v1/skills/execute?skill_name=self_evolution_skill",
             "docs": "/docs",
         },
     }

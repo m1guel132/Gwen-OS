@@ -7,6 +7,7 @@ from .os_control_skill import OSControlSkill
 from .phonetic_skill import PhoneticLearningSkill
 from .http_client_skill import HttpClientSkill
 from .spotify_skill import SpotifySkill
+from .self_evolution_skill import SelfEvolutionSkill
 
 __all__ = [
     "BovedaSkill",
@@ -17,4 +18,5 @@ __all__ = [
     "PhoneticLearningSkill",
     "HttpClientSkill",
     "SpotifySkill",
+    "SelfEvolutionSkill",
 ]

@@ -1,13 +1,14 @@
 """
-Habilidad Concreta: OSControlSkill (Manipulación del Entorno Windows)
-=====================================================================
-Permite a V.A.U.L.T. OS crear directorios y carpetas en el Escritorio (Desktop),
-abrir aplicaciones y gestionar archivos en el sistema operativo Windows.
+Habilidad Concreta: OSControlSkill (Manipulación del Entorno Windows v2.5.0)
+=============================================================================
+Permite a Gwen OS crear directorios en el Escritorio (Desktop), abrir cualquier
+aplicación del sistema operativo Windows y controlar programas locales.
 """
 
 import os
 import sys
 import subprocess
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict
 
@@ -17,9 +18,30 @@ except ImportError:
     sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
     from src.domain.ports.skill import ISkill
 
+APP_MAP = {
+    "spotify": "start spotify:",
+    "code": "code",
+    "vscode": "code",
+    "visual studio code": "code",
+    "chrome": "start chrome",
+    "google chrome": "start chrome",
+    "calculator": "calc",
+    "calculadora": "calc",
+    "notepad": "notepad",
+    "bloc de notas": "notepad",
+    "obsidian": "start obsidian:",
+    "discord": "start discord:",
+    "terminal": "start wt",
+    "cmd": "start cmd",
+    "powershell": "start powershell",
+    "edge": "start msedge",
+    "explorer": "explorer",
+    "escritorio": "explorer C:\\Users\\migue\\Desktop",
+}
+
 
 class OSControlSkill(ISkill):
-    """Habilidad atómica para control de directorios y procesos del OS."""
+    """Habilidad atómica para control de directorios y aplicaciones de Windows."""
 
     def __init__(self):
         self.desktop_path = Path(r"C:\Users\migue\Desktop")
@@ -31,8 +53,8 @@ class OSControlSkill(ISkill):
     @property
     def description(self) -> str:
         return (
-            "Crea carpetas o directorios en el Escritorio de Windows (Desktop) u otras rutas "
-            "y abre aplicaciones del sistema operativo."
+            "Crea carpetas o directorios en el Escritorio de Windows (Desktop) "
+            "y abre aplicaciones del sistema operativo (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, Discord, etc.)."
         )
 
     @property
@@ -47,7 +69,7 @@ class OSControlSkill(ISkill):
                 },
                 "target": {
                     "type": "string",
-                    "description": "Nombre de la carpeta a crear en el Escritorio (ej. prueba) o nombre de la app (ej. code).",
+                    "description": "Nombre de la carpeta a crear (ej. prueba) o aplicación a abrir (ej. spotify, chrome, code, calc, notepad).",
                 },
             },
             "required": ["action", "target"],
@@ -59,7 +81,10 @@ class OSControlSkill(ISkill):
         return self.ejecutar(action=action, target=target)
 
     def ejecutar(self, action: str, target: str) -> Dict[str, Any]:
-        if action == "create_folder":
+        action_clean = action.lower().strip()
+        target_clean = target.lower().strip()
+
+        if action_clean == "create_folder":
             folder_path = self.desktop_path / target
             try:
                 folder_path.mkdir(parents=True, exist_ok=True)
@@ -73,22 +98,27 @@ class OSControlSkill(ISkill):
             except Exception as e:
                 return {"success": False, "error": f"Fallo al crear carpeta en Escritorio: {str(e)}"}
 
-        elif action == "open_app":
+        elif action_clean == "open_app":
             try:
-                subprocess.Popen(target, shell=True)
-                print(f"[OS CONTROL] Aplicación iniciada: {target}")
+                if target_clean in APP_MAP:
+                    cmd = APP_MAP[target_clean]
+                else:
+                    cmd = f"start {target}"
+
+                subprocess.Popen(cmd, shell=True)
+                print(f"[OS CONTROL] Aplicación iniciada con comando: {cmd}")
                 return {
                     "success": True,
                     "action": "open_app",
                     "target": target,
-                    "message": f"Aplicación '{target}' iniciada.",
+                    "message": f"Aplicación '{target}' iniciada exitosamente en Windows.",
                 }
             except Exception as e:
-                return {"success": False, "error": f"Fallo al abrir aplicación: {str(e)}"}
+                return {"success": False, "error": f"Fallo al abrir aplicación '{target}': {str(e)}"}
 
         return {"success": False, "error": "Acción desconocida."}
 
 
 if __name__ == "__main__":
     skill = OSControlSkill()
-    print(skill.ejecutar("create_folder", "prueba_desktop_test"))
+    print(skill.ejecutar("open_app", "spotify"))

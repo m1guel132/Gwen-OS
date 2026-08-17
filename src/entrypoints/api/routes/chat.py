@@ -1,22 +1,25 @@
 """
-Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.4.0)
+Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.5.0)
 =============================================================================
 Orquestador ReAct para Gwen OS con:
-1. Singleton de VectorStoreAdapter (Cero sobrecosto I/O de ChromaDB por request).
-2. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client, spotify).
-3. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=50, num_thread=6, keep_alive=30m).
-4. Filtro Acústico Dinámico e Identidad Gwen OS.
+1. Inyección de Hora y Fecha en Vivo desde el Reloj de Windows.
+2. Auto-Evolución Asistida (self_evolution_skill) con Confirmación Previa del Usuario.
+3. Integración con Núcleo Nativo C++ (gwen_kernel.dll) para mediciones y distancia de edición.
+4. Selección Dinámica de Herramientas (boveda, ingesta, memoria, interpreter, os_control, phonetic, http_client, spotify, self_evolution).
+5. Opciones de Ollama optimizadas (num_ctx=1024, num_predict=50, num_thread=6, keep_alive=30m).
 """
 
 from fastapi import APIRouter, Depends, Body
 from typing import Any, Dict, List
 from pathlib import Path
 from pydantic import BaseModel, Field
+from datetime import datetime
 import httpx
 import json
 import re
 
 from ....infrastructure.adapters.vector_store_adapter import VectorStoreAdapter
+from ....infrastructure.utils.c_kernel import cpp_high_res_time_ns, is_c_kernel_available
 
 router = APIRouter(prefix="/api/v1", tags=["Voice & Gwen OS ReAct Chat"])
 
@@ -34,8 +37,7 @@ def get_vector_store():
 
 
 SYSTEM_TOPOLOGY_SUMMARY = """
-- Gwen OS: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, Public APIs y Spotify Integration.
-- Voz: Faster-Whisper Auto-STT (beam_size=1) + Pyttsx3 SAPI5 TTS bilingüe (ES/EN).
+- Gwen OS v2.5.0: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, C++ Native Kernel, Auto-Evolución y Control de Apps Windows.
 """
 
 REFUSAL_TRIGGERS = [
@@ -50,10 +52,11 @@ REFUSAL_TRIGGERS = [
 # Palabras clave que activan el catálogo de herramientas ReAct
 TOOL_TRIGGERS = [
     "guarda", "recuerda", "preferencia", "regla", "crea", "crear", "carpeta", "escritorio",
-    "ejecuta", "ejecutar", "código", "python", "script", "fibonacci", "corrección",
+    "ejecuta", "ejecutar", "código", "codigo", "python", "script", "fibonacci", "corrección",
     "acústica", "escuchado", "bóveda", "pdf", "ingesta", "extrae", "open", "abre", "leer", "escribe",
     "api", "apis", "http", "petición", "peticion", "web", "clima", "weather", "gatos", "cats", "chistes", "jokes", "crypto", "perros", "dogs",
-    "spotify", "música", "musica", "canción", "cancion", "reproduce", "reproducir", "play", "pista", "artista", "álbum", "album"
+    "spotify", "música", "musica", "canción", "cancion", "reproduce", "reproducir", "play", "pista", "artista", "álbum", "album",
+    "hora", "time", "reloj", "fecha", "día", "dia", "evolución", "evolucion", "mejora", "mejorar", "aprende", "aprendizaje", "obsidian"
 ]
 
 # Catálogo de Herramientas Local expuesto a Ollama (Gwen OS)
@@ -150,7 +153,7 @@ GWEN_TOOLS = [
         "type": "function",
         "function": {
             "name": "os_control_skill",
-            "description": "Crea carpetas o directorios en el Escritorio de Windows (Desktop) o abre aplicaciones.",
+            "description": "Crea carpetas o directorios en el Escritorio de Windows (Desktop) o abre aplicaciones del sistema (Spotify, Chrome, VS Code, Calculator, Notepad, Obsidian, etc.).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -161,7 +164,7 @@ GWEN_TOOLS = [
                     },
                     "target": {
                         "type": "string",
-                        "description": "Nombre de la carpeta en el Escritorio (ej. prueba) o nombre de la app (ej. code).",
+                        "description": "Nombre de la carpeta en el Escritorio (ej. prueba) o nombre de la app (ej. spotify, chrome, code, calc, notepad).",
                     },
                 },
                 "required": ["action", "target"],
@@ -222,6 +225,40 @@ GWEN_TOOLS = [
                     "query": {
                         "type": "string",
                         "description": "Nombre de la canción, artista o género a reproducir o buscar.",
+                    },
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "self_evolution_skill",
+            "description": "Permite proponer o aplicar auto-mejoras en el código de Gwen OS o guardar nuevos aprendizajes en el cerebro Obsidian. Requiere confirmación del usuario para modificar código.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["propose_change", "apply_change", "save_learned_knowledge"],
+                        "description": "Acción: 'propose_change' para proponer mejora, 'apply_change' para modificar código autorizadamente, 'save_learned_knowledge' para guardar aprendizaje en Obsidian.",
+                    },
+                    "target_file": {
+                        "type": "string",
+                        "description": "Ruta relativa del archivo a modificar.",
+                    },
+                    "proposed_code": {
+                        "type": "string",
+                        "description": "El código nuevo a aplicar.",
+                    },
+                    "knowledge_title": {
+                        "type": "string",
+                        "description": "Título del concepto a guardar en Obsidian.",
+                    },
+                    "knowledge_content": {
+                        "type": "string",
+                        "description": "Contenido del conocimiento a registrar.",
                     },
                 },
                 "required": ["action"],
@@ -369,11 +406,12 @@ def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
     return []
 
 
-@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.4.0")
+@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.5.0")
 async def chat_endpoint(
     payload: Dict[str, Any] = Body(...),
     llm_service=Depends(_get_llm_service),
 ) -> Dict[str, Any]:
+    t_start = cpp_high_res_time_ns()
     raw_prompt = payload.get("prompt", "")
     model_name = payload.get("model", "vault-os")
 
@@ -387,17 +425,24 @@ async def chat_endpoint(
     requires_tools = any(kw in clean_prompt for kw in TOOL_TRIGGERS)
     active_tools = GWEN_TOOLS if requires_tools else []
 
-    # 3. Telemetría Local y Memoria Episódica
+    # 3. Inyección en Tiempo Real del Reloj de Windows y Telemetría
+    current_time_str = datetime.now().strftime("%H:%M:%S (%A, %d de %B de %Y)")
     telemetria_status = get_live_telemetry()
     preferencias_historicas = get_episodic_preferences(clean_prompt) if requires_tools else "Modo Conversación Activo."
     vault_knowledge = retrieve_vault_context(clean_prompt) if requires_tools else SYSTEM_TOPOLOGY_SUMMARY
 
     system_prompt = (
         "Eres Gwen, asistente de ingeniería de Miguel Ángel Polo Castro. "
+        f"[HORA Y FECHA EN VIVO WINDOWS]: {current_time_str}\n"
         f"{telemetria_status}\n"
-        f"Directivas: {preferencias_historicas}\n"
-        "REGLAS: Tu nombre es Gwen. Responde directo en 1 sola oración breve. NUNCA respondas con código JSON crudo.\n"
-        "Si piden música, Spotify o canciones, usa 'spotify_skill'.\n"
+        f"Directivas Aprendidas: {preferencias_historicas}\n"
+        "REGLAS:\n"
+        "1. Tu nombre es Gwen.\n"
+        f"2. Si te preguntan la hora o la fecha, responde con la hora exacta en vivo provista arriba: {current_time_str}.\n"
+        "3. Para abrir aplicaciones locales de Windows (Spotify, Chrome, VS Code, Calculadora, Bloc de notas, etc.), usa 'os_control_skill' con action='open_app'.\n"
+        "4. Si vas a auto-modificar el código del sistema, DEBES proponer la mejora primero con 'self_evolution_skill' y preguntar al usuario si autoriza el cambio.\n"
+        "5. Guarda cualquier nuevo aprendizaje en la Bóveda de Obsidian usando 'self_evolution_skill' con action='save_learned_knowledge'.\n"
+        "6. Responde directo en 1 o 2 oraciones breves. NUNCA respondas con código JSON crudo.\n"
         f"Contexto: {vault_knowledge}"
     )
 
@@ -477,7 +522,7 @@ async def chat_endpoint(
             # Limpiar cualquier residuo de JSON si el modelo lo dejó en la respuesta sintetizada
             if "{\"name\":" in cleaned_response or "{\"function\":" in cleaned_response:
                 cleaned_response = (
-                    "Gwen ha procesado tu instrucción. Las herramientas fueron ejecutadas correctamente."
+                    "Gwen ha procesado tu instrucción. Las herramientas del sistema fueron ejecutadas correctamente."
                 )
 
             # Override de refusals de seguridad
@@ -486,13 +531,18 @@ async def chat_endpoint(
                     "Gwen ha procesado tu instrucción. Las herramientas locales fueron ejecutadas correctamente."
                 )
 
+            t_end = cpp_high_res_time_ns()
+            elapsed_ms = round((t_end - t_start) / 1e6, 2)
+
             return {
                 "status": "success",
                 "prompt": raw_prompt,
                 "response": cleaned_response,
                 "tool_calls_executed": len(tool_calls),
                 "modo_herramientas": len(active_tools) > 0,
-                "telemetria_activa": telemetria_status,
+                "hora_windows_activa": current_time_str,
+                "cpp_kernel_active": is_c_kernel_available(),
+                "elapsed_ms": elapsed_ms,
             }
 
         except Exception as e:

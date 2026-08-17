@@ -1,10 +1,10 @@
 """
-Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.5.1 Robust Fix)
-========================================================================================
+Driving Adapter: Gwen OS FastAPI Chat & ReAct Autonomous Agent Route (v2.5.2 Acoustic Refined)
+=============================================================================================
 Orquestador ReAct para Gwen OS con:
 1. Inyección de Hora y Fecha en Vivo desde el Reloj de Windows.
-2. Interceptación de Tool Calling con Sanitización Estricta (Cero JSON en TTS de voz).
-3. Parser de fallback tolerante a sintaxis JSON malformadas de Llama 3.1.
+2. Filtro Acústico Fonético Extendido (Spotify, Poteclo, Espotico, etc.).
+3. Interceptación de Tool Calling con Sanitización Estricta (Cero JSON en TTS de voz).
 4. Auto-Evolución Asistida (self_evolution_skill) y C++ Native Kernel (gwen_kernel.dll).
 """
 
@@ -36,7 +36,7 @@ def get_vector_store():
 
 
 SYSTEM_TOPOLOGY_SUMMARY = """
-- Gwen OS v2.5.1: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, C++ Native Kernel, Spotify Skill & Control de Apps.
+- Gwen OS v2.5.2: API Gateway FastAPI (8000), HUD Streamlit (8501), Ollama gwen-os, Notion DB, Bóveda Obsidian, C++ Native Kernel, Spotify Skill & Control de Apps.
 """
 
 REFUSAL_TRIGGERS = [
@@ -282,6 +282,11 @@ def apply_phonetic_filter(prompt: str) -> str:
     clean_prompt = prompt.lower()
     
     default_map = {
+        "poteclo": "spotify",
+        "espotico": "spotify",
+        "espotifai": "spotify",
+        "espotifi": "spotify",
+        "pdfotipray": "spotify",
         "red escuno": "redes i",
         "redes uno": "redes i",
         "redes 1": "redes i",
@@ -433,7 +438,7 @@ def extract_fallback_tool_calls(content_str: str) -> List[Dict[str, Any]]:
     return []
 
 
-@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.5.1 Robust")
+@router.post("/chat/", summary="Orquestador ReAct Gwen OS v2.5.2 Acoustic Refined")
 async def chat_endpoint(
     payload: Dict[str, Any] = Body(...),
     llm_service=Depends(_get_llm_service),
